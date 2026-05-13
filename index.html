@@ -1071,7 +1071,25 @@
     ];
 
     // ===== State =====
-    const state = { step: -1, answers: {}, result: null };
+    const DRAFT_KEY = 'qiye-ai-cepingce-draft-v1';
+    function loadDraft() {
+      try {
+        const raw = localStorage.getItem(DRAFT_KEY);
+        if (!raw) return { step: -1, answers: {}, result: null };
+        const d = JSON.parse(raw);
+        if (d && typeof d.answers === 'object') {
+          return { step: typeof d.step === 'number' ? d.step : -1, answers: d.answers || {}, result: null };
+        }
+      } catch (e) {}
+      return { step: -1, answers: {}, result: null };
+    }
+    function saveDraft() {
+      try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ step: state.step, answers: state.answers, ts: Date.now() })); } catch (e) {}
+    }
+    function clearDraft() {
+      try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+    }
+    const state = loadDraft();
     const app = document.getElementById('app');
     const progressWrap = document.getElementById('progressWrap');
     const progressFill = document.getElementById('progressFill');
@@ -1283,10 +1301,11 @@
 
     function renderError(msg) {
       progressWrap.classList.add('hidden');
+      const safe = String(msg).replace(/</g, '&lt;').replace(/>/g, '&gt;');
       app.innerHTML = `
         <div class="card">
-          <div class="error-banner">${msg}</div>
-          <p style="color:var(--text-soft);font-size:14px;margin-bottom:24px;">你的答题数据还在，可以再试一次。如果反复出错，加微信 <strong>qingxiaoluu</strong> 反馈。</p>
+          <div class="error-banner" style="white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.5;">${safe}</div>
+          <p style="color:var(--text-soft);font-size:14px;margin:16px 0 24px;">你的答题数据已自动保存到本机，可以直接重试。如果在微信里打开报错，请用 Safari / Chrome 浏览器再试一次。反复出错把上面这段[排查信息]截图发我，微信 <strong>qingxiaoluu</strong>。</p>
           <button class="btn btn-primary btn-large" onclick="submit()">重试生成诊断书</button>
         </div>
       `;
@@ -1308,6 +1327,7 @@
     window.onTextChange = function(val) {
       const q = questions[state.step];
       state.answers[q.id] = val;
+      saveDraft();
       const btn = document.getElementById('nextBtn');
       if (btn) btn.disabled = !isValidAnswer(q);
     };
@@ -1320,10 +1340,11 @@
     window.selectOption = function(val) {
       const q = questions[state.step];
       state.answers[q.id] = val;
+      saveDraft();
       if (q.type === 'yesno' || q.type === 'single') {
         setTimeout(() => {
           if (state.step === questions.length - 1) renderQuestion();
-          else { state.step++; renderQuestion(); }
+          else { state.step++; saveDraft(); renderQuestion(); }
         }, 240);
       } else {
         renderQuestion();
@@ -1336,6 +1357,7 @@
       const i = arr.indexOf(val);
       if (i >= 0) arr.splice(i, 1); else arr.push(val);
       state.answers[q.id] = arr;
+      saveDraft();
       renderQuestion();
     };
 
@@ -1349,9 +1371,12 @@
 
     window.submit = async function() {
       state.step = questions.length;
+      saveDraft();
       let idx = 0;
       renderLoading(0);
       const intv = setInterval(() => { idx++; renderLoading(idx); }, 3500);
+      const t0 = Date.now();
+      const ua = navigator.userAgent.slice(0, 80);
       try {
         const resp = await fetch('https://qiye-ai-cepingce.qingxiaoluu.workers.dev/api/diagnose', {
           method: 'POST',
@@ -1361,20 +1386,24 @@
         clearInterval(intv);
         if (!resp.ok) {
           const errText = await resp.text();
-          throw new Error(`服务返回 ${resp.status}：${errText.slice(0,160)}`);
+          throw new Error(`服务返回 ${resp.status}：${errText.slice(0,200)}`);
         }
         const data = await resp.json();
         state.result = data;
         state.step = questions.length + 1;
+        clearDraft();
         renderResult();
       } catch (e) {
         clearInterval(intv);
-        renderError('生成诊断书时出了点问题：' + (e.message || '未知错误'));
+        const dt = ((Date.now() - t0) / 1000).toFixed(1);
+        const detail = `\n\n[排查信息]\n错误：${e.name || 'Error'} - ${e.message || '未知'}\n耗时：${dt}s\nUA：${ua}\n时间：${new Date().toLocaleString('zh-CN')}`;
+        renderError('生成诊断书时出了点问题：' + (e.message || '未知错误') + detail);
       }
     };
 
     window.restart = function() {
       state.step = -1; state.answers = {}; state.result = null;
+      clearDraft();
       renderWelcome();
     };
 
