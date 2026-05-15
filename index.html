@@ -1377,27 +1377,75 @@
       const intv = setInterval(() => { idx++; renderLoading(idx); }, 3500);
       const t0 = Date.now();
       const ua = navigator.userAgent.slice(0, 80);
-      try {
-        const resp = await fetch('https://ai.ziranliu.top/api/diagnose', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ answers: state.answers })
-        });
+      // 后端每 5s 发心跳,正常 30-50s 出结果;120s 是兜底超时
+      const ctrl = new AbortController();
+      const killer = setTimeout(() => ctrl.abort(), 120000);
+      let rendered = false;
+      const finish = (data) => {
+        rendered = true;
         clearInterval(intv);
-        if (!resp.ok) {
-          const errText = await resp.text();
-          throw new Error(`服务返回 ${resp.status}：${errText.slice(0,200)}`);
-        }
-        const data = await resp.json();
+        clearTimeout(killer);
         state.result = data;
         state.step = questions.length + 1;
         clearDraft();
         renderResult();
+      };
+      try {
+        const resp = await fetch('https://ai.ziranliu.top/api/diagnose', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ answers: state.answers }),
+          signal: ctrl.signal
+        });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          throw new Error(`服务返回 ${resp.status}：${errText.slice(0,200)}`);
+        }
+
+        let data = null;
+        const handleLine = (line) => {
+          const s = line.trim();
+          if (!s) return;
+          let obj;
+          try { obj = JSON.parse(s); } catch (e) { return; }
+          if (obj.type === 'ping' || obj.type === 'meta') return;   // 保活心跳 / 留资回执,忽略
+          if (obj.type === 'error') throw new Error(obj.error || '服务端错误');
+          if (obj.type === 'result' || (obj.level && !obj.type)) {  // 兼容旧的纯 JSON 返回
+            data = obj;
+            if (!data._rendered) { data._rendered = true; finish(data); }
+          }
+        };
+
+        if (resp.body && resp.body.getReader) {
+          const reader = resp.body.getReader();
+          const dec = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let nl;
+            while ((nl = buf.indexOf('\n')) >= 0) {
+              handleLine(buf.slice(0, nl));
+              buf = buf.slice(nl + 1);
+            }
+          }
+          if (buf.trim()) handleLine(buf);
+        } else {
+          // 老浏览器不支持流式读取:整体读完再逐行解析
+          (await resp.text()).split('\n').forEach(handleLine);
+        }
+
+        if (!data) throw new Error('未收到诊断结果（连接中断，请重试）');
       } catch (e) {
+        if (rendered) return;   // 结果已渲染,后续断流不覆盖
         clearInterval(intv);
+        clearTimeout(killer);
         const dt = ((Date.now() - t0) / 1000).toFixed(1);
+        const aborted = e.name === 'AbortError';
+        const msg = aborted ? '请求超时（连接被中断），请重试' : (e.message || '未知错误');
         const detail = `\n\n[排查信息]\n错误：${e.name || 'Error'} - ${e.message || '未知'}\n耗时：${dt}s\nUA：${ua}\n时间：${new Date().toLocaleString('zh-CN')}`;
-        renderError('生成诊断书时出了点问题：' + (e.message || '未知错误') + detail);
+        renderError('生成诊断书时出了点问题：' + msg + detail);
       }
     };
 
