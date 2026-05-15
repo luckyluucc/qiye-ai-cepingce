@@ -1122,7 +1122,15 @@
             <div class="meta-item"><div class="meta-num">L1-L5</div><div class="meta-label">阶段 + 4 板块</div></div>
           </div>
 
-          <button class="btn btn-primary btn-large" onclick="next()">开始诊断 →</button>
+          ${(() => {
+            const n = state.answers ? Object.keys(state.answers).length : 0;
+            if (n > 0) {
+              return `<button class="btn btn-primary btn-large" onclick="resume()">继续上次填写 →</button>
+          <button class="btn btn-secondary" style="margin-top:10px;width:100%" onclick="startFresh()">重新开始（清空上次 ${n} 题答案）</button>
+          <p style="color:var(--text-soft);font-size:13px;margin-top:12px;">检测到这台手机上次没填完/没出结果，答案已存本地，可直接续填。</p>`;
+            }
+            return `<button class="btn btn-primary btn-large" onclick="next()">开始诊断 →</button>`;
+          })()}
         </div>
       `;
     }
@@ -1453,6 +1461,24 @@
       state.step = -1; state.answers = {}; state.result = null;
       clearDraft();
       renderWelcome();
+    };
+
+    // 续填上次:跳到第一道没答完的题;全答完则直接重新生成(后端已修)
+    window.resume = function() {
+      let target = -1;
+      for (let i = 0; i < questions.length; i++) {
+        if (!isValidAnswer(questions[i])) { target = i; break; }
+      }
+      if (target === -1) { submit(); return; }
+      state.step = target;
+      saveDraft();
+      renderQuestion();
+    };
+
+    window.startFresh = function() {
+      clearDraft();
+      state.step = 0; state.answers = {}; state.result = null;
+      renderQuestion();
     };
 
     window.copyResult = function() {
